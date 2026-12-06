@@ -182,6 +182,10 @@ assert_file "$(dirname -- "${wrapper_outputs[0]}")/B.html"
 printf '%s\n' "${wrapper_outputs[0]}" >"$test_dir/expected-open.args"
 cmp "$test_dir/expected-open.args" "$MD2H_TEST_OPEN_LOG"
 
+PATH="$test_dir/bin:$PATH" "$script_dir/md2h" "$source_dir/slides.md" --speaker-notes -o "$output_dir/presenter.html" >/dev/null
+assert_contains "$output_dir/presenter.html" '    startSpeakerNotes();'
+assert_not_contains "$output_dir/presenter.html" 'id="show-notes"'
+
 for browser_flag in --chrome --safari; do
   browser_name='Google Chrome'
   if [[ $browser_flag == --safari ]]; then browser_name=Safari; fi
@@ -191,9 +195,10 @@ for browser_flag in --chrome --safari; do
   cmp "$test_dir/expected-open.args" "$MD2H_TEST_OPEN_LOG"
 done
 
-"$script_dir/md2h" --help 2>&1 | grep -Fq -- '--linked'
-"$script_dir/md2h" --help 2>&1 | grep -Fq -- '--chrome|--safari'
-"$script_dir/md2h" --help 2>&1 | grep -Fq -- '--howto <option>'
+cli_help=$("$script_dir/md2h" --help 2>&1)
+grep -Fq -- '--linked' <<<"$cli_help"
+grep -Fq -- '--chrome|--safari' <<<"$cli_help"
+grep -Fq -- '--howto <option>' <<<"$cli_help"
 
 slides_howto=$("$script_dir/md2h" --howto slides)
 grep -Fq -- 'Start each main slide with a level-1 heading' <<<"$slides_howto"

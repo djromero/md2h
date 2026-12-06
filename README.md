@@ -88,6 +88,13 @@ Intentional `_italic_` and `__bold__` formatting still works. Link destinations,
 image URLs, and existing code spans retain their original content. Use backticks
 to explicitly format other technical terms as code.
 
+### Raw HTML and copying code
+
+An `html` fence inserts its contents verbatim into documents and slides,
+including active HTML such as scripts. Use trusted HTML. To show HTML source
+as a code sample, use a `text` fence. The overlapping-squares button on a code
+block or Mermaid diagram copies its original source to the clipboard.
+
 ### Expandable content
 
 Use an `expand` code fence for an expandable block. The first line is its title; the remaining lines render as Markdown. Blocks start collapsed and show a chevron pointing right when collapsed and down when expanded. The tinted background follows the light or dark appearance, including while collapsed.
@@ -143,8 +150,8 @@ node markdown-to-html.js talk.md dist/talk.html --slides
 - A level-1 heading such as `# Architecture` starts a new main slide and supplies its title.
 - Use `#` or `# ---` to start a slide without displaying a title.
 - A title-less slide containing only one or two lines of text becomes a large, centered cover slide. Cover slides can appear anywhere in the deck.
-- Text-only slides (including bullet lists) automatically enlarge their text to fit the available width and height without scrolling, and recalculate when the window is resized. Slides containing a single table, with optional headings, also adjust the table font size and cell padding to use the available space while keeping the slide's outer padding. Slides with mixed content, multiple tables, images, diagrams, or code blocks keep their existing layout.
-- A vertical stack shows bottom-centered navigation chevrons: large and animated on its main slide, then smaller and activity-sensitive on its subslides.
+- Text-only slides (including bullet lists) automatically enlarge their text within the slide padding and recalculate when the window is resized. Very dense text stays scrollable at the minimum font size. Slides containing a single table, with optional headings, also adjust the table font size and cell padding to use the available space while keeping the slide's outer padding. Slides with mixed content, multiple tables, images, diagrams, or code blocks keep their existing layout.
+- A vertical stack shows bottom-centered navigation chevrons: large and animated on its main slide and smaller on its subslides. The chevrons fade after inactivity.
 - A thematic break (`---`) inside a main slide starts a vertical subslide. Front-matter delimiters and `# ---` slide delimiters are treated separately.
 
 ```markdown
@@ -162,6 +169,51 @@ Second subslide
 
 Third subslide
 ```
+
+#### Text, columns, and footers
+
+Paragraphs and lists scale together inside the slide padding. Use a standalone
+slash-delimited line for a gray footer at the bottom of the current subslide.
+Footers use about half the content font size. Use `/footer/` or `//footer/`
+for left alignment, `/footer//` for right alignment, or `//footer//` to center it.
+For two columns without table borders or headers, start with an alignment row.
+
+```markdown
+# Rollout plan
+
+|:---|:---:|
+| * Pilot with one team | ![Timeline](timeline.png) |
+| * Review the results ||
+| * Expand to all teams ||
+
+/Source: December planning session/
+```
+
+Use `:---` for left alignment, `:---:` for center, and `---:` for right.
+The first cell spans the entire column when every cell below it is empty
+(`||`). Put a space between the pipes (`| |`) to leave a blank cell and
+keep the rows separate. A header row above the alignment markers creates a
+regular styled table.
+
+#### Speaker notes
+
+Place a notes fence with Markdown on the slide or subslide it belongs to.
+
+````markdown
+```notes
+**Pause here** and ask for questions.
+```
+````
+
+Run `md2h talk.md --slides --speaker-notes` to open the presenter window
+automatically. If the browser blocks it at startup, the deck retries on your
+first click or keypress that allows the browser to open a window. The presenter follows slide
+navigation and shows previews of the subslide below on the left and the next
+main slide on the right. Press **Escape** in the notes window to toggle the
+preview controls. Moving to another slide also reveals the controls. Share
+only the slide window.
+The flag includes the notes in the HTML file and implies slide mode. Omit it
+when generating an audience copy.
 
 #### Slide features
 

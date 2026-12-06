@@ -9,13 +9,14 @@ const { fileURLToPath } = require('node:url');
 const args = process.argv.slice(2);
 
 const embedImages = args.includes('--embed-images') || args.includes('-e');
-const slides = args.includes('--slides');
+const speakerNotes = args.includes('--speaker-notes');
+const slides = speakerNotes || args.includes('--slides');
 const linked = args.includes('--linked');
-const positionalArgs = args.filter((arg) => !['--embed-images', '-e', '--slides', '--linked'].includes(arg));
+const positionalArgs = args.filter((arg) => !['--embed-images', '-e', '--slides', '--speaker-notes', '--linked'].includes(arg));
 
 if (positionalArgs.length < 1 || args.includes('--help') || args.includes('-h')) {
   console.log(`Usage:
-  node markdown-to-html.js input.md [output.html] [--embed-images|-e] [--slides] [--linked]
+  node markdown-to-html.js input.md [output.html] [--embed-images|-e] [--slides] [--speaker-notes] [--linked]
 
 Examples:
   node markdown-to-html.js docs/notes.md
@@ -127,12 +128,12 @@ Use the original .md file as input and write to a separate .html output path.`);
   console.log(`Wrote ${outputPath}`);
 }
 
-function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageDir, embedImages, slides = false, rewriteLink = (url) => url) {
+function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageDir, embedImages, slides = false, rewriteLink = (url) => url, notes = false) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const html = [];
   const headings = [];
   const slugCounts = new Map();
-  const frontMatter = extractFrontMatter(lines);
+  const frontMatter = notes ? null : extractFrontMatter(lines);
   const startIndex = frontMatter ? frontMatter.nextIndex : 0;
   let paragraphLines = [];
   let openList = null;
@@ -198,21 +199,30 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
       }
     }
 
-    const fence = line.match(/^\s*```([A-Za-z0-9_-]*)\s*$/);
+    const fence = line.match(/^\s*(`{3,}|~{3,})[ \t]*([A-Za-z0-9_-]*)\s*$/);
     if (fence) {
       flushParagraph();
       closeList();
 
-      const lang = fence[1] || '';
+      const lang = fence[2].toLowerCase();
+      const closingFence = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
       const codeLines = [];
       i += 1;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) {
+      while (i < lines.length && !closingFence.test(lines[i])) {
         codeLines.push(lines[i]);
         i += 1;
       }
 
-      const code = escapeHtml(codeLines.join('\n'));
-      if (lang.toLowerCase() === 'expand') {
+      const sourceCode = codeLines.join('\n');
+      const code = escapeHtml(sourceCode);
+      if (!notes && lang === 'html') {
+        html.push(sourceCode);
+      } else if (!notes && lang === 'notes') {
+        if (slides && speakerNotes && sourceCode.trim()) {
+          const content = renderMarkdown(sourceCode, fallbackTitle, imageBaseHref, imageCache, imageDir, embedImages, false, rewriteLink, true);
+          html.push({ notes: content.body });
+        }
+      } else if (!notes && lang === 'expand') {
         const title = renderInline(codeLines[0] || 'Details', imageBaseHref, imageCache, imageDir, embedImages, rewriteLink);
         const content = renderMarkdown(codeLines.slice(1).join('\n'), fallbackTitle, imageBaseHref, imageCache, imageDir, embedImages, false, rewriteLink);
         hasMermaid ||= content.hasMermaid;
@@ -220,20 +230,21 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
   <summary><span class="expand-chevron" aria-hidden="true"></span><span>${title}</span></summary>
   <div class="expand-content">${content.body}</div>
 </details>`);
-      } else if (lang.toLowerCase() === 'mermaid') {
+      } else if (!notes && lang === 'mermaid') {
         hasMermaid = true;
         html.push(`<div class="diagram-container">
+  ${copyButton(sourceCode)}
   <button class="diagram-expand-button" type="button" aria-label="Expand diagram" title="Expand diagram">↗</button>
   <pre class="mermaid">${code}</pre>
 </div>`);
       } else {
         const className = lang ? ` class="language-${escapeAttr(lang)}"` : '';
-        html.push(`<pre><code${className}>${code}</code></pre>`);
+        html.push(`<div class="code-block">${notes ? '' : copyButton(sourceCode)}<pre><code${className}>${code}</code></pre></div>`);
       }
       continue;
     }
 
-    const details = extractDetailsBlock(lines, i);
+    const details = !notes && extractDetailsBlock(lines, i);
     if (details) {
       flushParagraph();
       closeList();
@@ -276,6 +287,28 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
         html.push('<hr>');
       }
       continue;
+    }
+
+    if (slides) {
+      const footer = line.trim().match(/^(\/{1,2})([^/].*?)(\/{1,2})$/);
+      if (footer) {
+        flushParagraph();
+        closeList();
+        const alignment = footer[3].length === 1 ? 'left' : footer[1].length === 2 ? 'center' : 'right';
+        const text = renderInline(footer[2], imageBaseHref, imageCache, imageDir, embedImages, rewriteLink);
+        html.push({ footer: `<div class="slide-footer-${alignment}">${text}</div>` });
+        continue;
+      }
+
+      const columns = renderSlideColumns(lines, i, value =>
+        renderInline(value, imageBaseHref, imageCache, imageDir, embedImages, rewriteLink));
+      if (columns) {
+        flushParagraph();
+        closeList();
+        html.push(columns.html);
+        i = columns.lastIndex;
+        continue;
+      }
     }
 
     if (isTableStart(lines, i)) {
@@ -344,7 +377,7 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
   const firstH1 = headings.find((heading) => heading.level === 1);
   const slideResult = slides ? renderSlides(html) : null;
   return {
-    body: slides ? slideResult.body : wrapCollapsibleSections(html).join('\n'),
+    body: slides ? slideResult.body : (notes ? html : wrapCollapsibleSections(html)).join('\n'),
     fallbackTitle,
     frontMatter: frontMatter ? parseFrontMatter(frontMatter.lines) : [],
     hasMermaid,
@@ -362,13 +395,16 @@ function extractDetailsBlock(lines, startIndex) {
 
   const content = [];
   let depth = 1;
-  let inFence = false;
+  let closingFence;
   for (let index = startIndex; index < lines.length; index += 1) {
     const line = index === startIndex ? lines[index].slice(opening[0].length) : lines[index];
     // Literal tags in code fences and inline code must not close the section.
-    if (/^\s*```[A-Za-z0-9_-]*\s*$/.test(line)) {
-      inFence = !inFence;
-    } else if (!inFence) {
+    const fence = line.match(/^\s*(`{3,}|~{3,})[ \t]*[A-Za-z0-9_-]*\s*$/);
+    if (closingFence) {
+      if (closingFence.test(line)) closingFence = undefined;
+    } else if (fence) {
+      closingFence = new RegExp(`^\\s*${fence[1][0]}{${fence[1].length},}\\s*$`);
+    } else {
       const tags = /(`+)[\s\S]*?\1(?!`)|<\/?details\b[^>]*>/gi;
       for (const tag of line.matchAll(tags)) {
         if (tag[0].startsWith('`')) continue;
@@ -439,6 +475,9 @@ function renderSlides(blocks) {
   const body = slideGroups.flatMap((group, index) => {
     const slide = slideData[index];
     return group.subslides.map((blocks, subslideIndex) => {
+      const notes = blocks.filter(block => block.notes !== undefined).map(block => block.notes).join('\n\n');
+      const footers = blocks.filter(block => block.footer !== undefined).map(block => block.footer);
+      blocks = blocks.filter(block => block.notes === undefined && block.footer === undefined);
       const textLineCount = blocks.reduce((count, block) => count + (block.slideText ? block.lineCount : 0), 0);
       const isTitlelessTextSlide = subslideIndex === 0
         && group.title === ''
@@ -477,9 +516,10 @@ ${hasNextSubslide ? `<div class="slide-subslide-cue ${subslideIndex === 0 ? 'sli
         ? `${slide.title}, subslide ${subslideIndex + 1} of ${group.subslides.length}`
         : slide.title;
       const classes = ['slide', active ? 'is-active' : '', isCover ? 'slide-cover' : '', isHero ? 'slide-hero' : '', isMediaOnly ? 'slide-media-only' : ''].filter(Boolean).join(' ');
-      return `<section class="${classes}" id="${id}" data-slide-index="${index}" data-subslide-index="${subslideIndex}" aria-label="${escapeAttr(label)}" aria-hidden="${active ? 'false' : 'true'}">
+      return `<section class="${classes}" id="${id}"${notes ? ` data-notes="${escapeAttr(notes)}"` : ''} data-slide-index="${index}" data-subslide-index="${subslideIndex}" aria-label="${escapeAttr(label)}" aria-hidden="${active ? 'false' : 'true'}">
   <div class="slide-content">
 ${mainContent}
+${footers.length ? `<footer class="slide-footer">${footers.join('')}</footer>` : ''}
   </div>
 ${subslideCue}
 </section>`;
@@ -610,16 +650,44 @@ function renderFrontMatterValue(entry) {
   return parts.join('\n');
 }
 
+function columnAlignment(marker) {
+  if (marker.startsWith(':')) return marker.endsWith(':') ? 'center' : 'left';
+  return marker.endsWith(':') ? 'right' : '';
+}
+
+function renderSlideColumns(lines, index, inline) {
+  const markers = lines[index].trim().match(/^\|\s*(:?-{3,}:?)\s*\|\s*(:?-{3,}:?)\s*\|$/);
+  if (!markers) return null;
+
+  const rows = [];
+  let row;
+  while ((row = (lines[index + 1] || '').match(/^\s*\|([^|]*)\|([^|]*)\|\s*$/))) {
+    rows.push(row.slice(1));
+    index += 1;
+  }
+  if (!rows.length) return null;
+
+  const cells = [];
+  for (let col = 0; col < 2; col += 1) {
+    const align = columnAlignment(markers[col + 1]) || 'left';
+    const spans = rows[0][col].trim() && rows.slice(1).every(row => row[col] === '');
+    const count = spans ? 1 : rows.length;
+    for (let r = 0; r < count; r += 1) {
+      const value = rows[r][col].trim();
+      const bullet = value.match(/^[-+*]\s+(.+)$/);
+      const markdown = bullet ? bullet[1] : value;
+      const content = inline(markdown.replace(/^\[!([^\]]+)\]\(/, '![$1]('));
+      const style = `grid-column:${col + 1};grid-row:${r + 1} / span ${spans ? rows.length : 1};text-align:${align}`;
+      cells.push(`<div style="${style}">${bullet ? `<ul><li>${content}</li></ul>` : content}</div>`);
+    }
+  }
+  return { html: `<div class="slide-columns">${cells.join('')}</div>`, lastIndex: index };
+}
+
 function renderTable(lines, startIndex, imageBaseHref, imageCache, imageDir, embedImages, rewriteLink) {
   const headers = splitTableRow(lines[startIndex]);
   const nowrapColumns = headers.map((header) => header === 'ID' || header === 'Issue');
-  const alignments = splitTableRow(lines[startIndex + 1]).map((cell) => {
-    const trimmed = cell.trim();
-    if (/^:-+:$/.test(trimmed)) return 'center';
-    if (/^-+:$/.test(trimmed)) return 'right';
-    if (/^:-+$/.test(trimmed)) return 'left';
-    return '';
-  });
+  const alignments = splitTableRow(lines[startIndex + 1]).map(columnAlignment);
 
   const rows = [];
   let i = startIndex + 2;
@@ -953,6 +1021,55 @@ function buildMermaidScript() {
 </script>`;
 }
 
+function copyButton(source) {
+  return `<button class="copy-code" type="button" aria-label="Copy source" title="Copy source" data-source="${escapeAttr(source)}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></svg></button>`;
+}
+
+function copyScript() {
+  return `<div class="copy-toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script>
+    (() => {
+      const toast = document.querySelector('.copy-toast');
+      let dismissTimer;
+
+      function showToast(message) {
+        clearTimeout(dismissTimer);
+        toast.textContent = message;
+        dismissTimer = setTimeout(() => { toast.textContent = ''; }, 2200);
+      }
+
+      document.querySelectorAll('button.copy-code').forEach(button => {
+        button.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          // Supply the original source to the browser's user-initiated copy event.
+          let supplied = false;
+          function onCopy(event) {
+            if (!event.clipboardData) return;
+            event.clipboardData.setData('text/plain', button.dataset.source);
+            event.preventDefault();
+            supplied = true;
+          }
+          document.addEventListener('copy', onCopy);
+          let copied = false;
+          try {
+            copied = document.execCommand('copy') && supplied;
+          } catch {
+            // Browsers can deny the command for unfocused or embedded documents.
+          } finally {
+            document.removeEventListener('copy', onCopy);
+          }
+          if (copied) {
+            showToast(button.closest('.diagram-container') ? 'Diagram Copied!' : 'Code Block Copied!');
+          } else {
+            showToast('Copy failed.');
+          }
+        });
+      });
+    })();
+  </script>`;
+}
+
 function buildSlidesDocument({ body, fallbackTitle, frontMatter, hasMermaid, slides, title }) {
   const configuredAppearance = frontMatterValue(frontMatter, 'appearance').toLowerCase();
   const appearance = ['light', 'dark'].includes(configuredAppearance) ? configuredAppearance : '';
@@ -1008,6 +1125,7 @@ ${pickerButtons}
       </div>
     </div>
   </div>
+  ${copyScript()}
   ${mermaidScript}
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"></script>
   <script>
@@ -1022,18 +1140,18 @@ ${pickerButtons}
     // Only ordinary text and inline formatting participate in automatic fitting.
     const textTags = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'UL', 'OL', 'LI',
       'BLOCKQUOTE', 'A', 'STRONG', 'EM', 'DEL', 'S', 'CODE', 'BR', 'SPAN', 'DIV',
-      'DETAILS', 'SUMMARY', 'INPUT']);
+      'DETAILS', 'SUMMARY', 'INPUT', 'FOOTER', 'B', 'I', 'SMALL', 'MARK', 'SUP', 'SUB']);
     slideElements.forEach((slide) => {
       if (slide.matches('.slide-cover, .slide-hero')) return;
       const content = slide.querySelector('.slide-content');
       const isTextOnly = content.textContent.trim() && Array.from(content.querySelectorAll('*'))
-        .every((element) => textTags.has(element.tagName)
+        .every((element) => (textTags.has(element.tagName) || (element.tagName === 'IMG' && element.closest('h1, h2, h3, h4, h5, h6, .slide-columns')))
           && (element.tagName !== 'INPUT' || (element.type === 'checkbox' && element.disabled)));
       slide.classList.toggle('slide-text-only', Boolean(isTextOnly));
       const tables = content.querySelectorAll('table');
       const tableTags = new Set([...textTags, 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD']);
       const isSingleTable = tables.length === 1
-        && Array.from(content.children).every((element) => element === tables[0] || /^H[1-6]$/.test(element.tagName))
+        && Array.from(content.children).every((element) => element === tables[0] || element.matches('.slide-footer') || /^H[1-6]$/.test(element.tagName))
         && Array.from(tables[0].querySelectorAll('*')).every((element) => tableTags.has(element.tagName)
           && (element.tagName !== 'INPUT' || (element.type === 'checkbox' && element.disabled)));
       slide.classList.toggle('slide-single-table', isSingleTable);
@@ -1053,12 +1171,12 @@ ${pickerButtons}
         content.style.fontSize = size + 'px';
         const bottom = Math.max(...Array.from(content.children, (child) =>
           child.offsetTop + child.offsetHeight + parseFloat(getComputedStyle(child).marginBottom)));
-        return bottom <= content.clientHeight - parseFloat(style.paddingBottom) - 1
+        return bottom <= content.clientHeight - parseFloat(style.paddingBottom) + 1
           && content.scrollWidth <= content.clientWidth;
       };
       // Search actual browser layout, including wrapping, heading sizes and list spacing.
-      let low = 1;
-      let high = Math.max(1, availableHeight);
+      let low = 16;
+      let high = Math.max(low, Math.min(availableHeight * 0.13, content.clientWidth * 0.065));
       while (high - low > 0.25) {
         const middle = (low + high) / 2;
         if (fits(middle)) low = middle;
@@ -1074,7 +1192,8 @@ ${pickerButtons}
       const table = content.querySelector('table');
       if (!content.clientWidth || !content.clientHeight) return;
       const style = getComputedStyle(content);
-      const bottomLimit = content.clientHeight - parseFloat(style.paddingBottom) - 1;
+      const footer = content.querySelector('.slide-footer');
+      const bottomLimit = content.clientHeight - parseFloat(style.paddingBottom) - (footer?.offsetHeight || 0) - 1;
       const availableWidth = content.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       const fits = (size) => {
         table.style.fontSize = size + 'px';
@@ -1097,6 +1216,7 @@ ${pickerButtons}
     function fitTextSlides() {
       slideElements.forEach(fitTextSlide);
       sizeSlidePreviews();
+      resizeNotesPreviews();
     }
 
     const previousButton = document.getElementById('slide-prev');
@@ -1114,6 +1234,118 @@ ${pickerButtons}
     let selectedPickerSlide = 0;
     let pickerSelectionBeforeSearch = 0;
     let subslideCueIdleTimer;
+
+    let notesWindow;
+    const showPreview = { below: true, next: true };
+
+    function resizeNotesPreviews() {
+      if (!notesWindow || notesWindow.closed) return;
+      const width = deck.clientWidth;
+      const height = deck.clientHeight;
+      if (!width || !height) return;
+      for (const slot of notesWindow.document.querySelectorAll('.notes-preview')) {
+        slot.style.aspectRatio = width + ' / ' + height;
+        const miniature = slot.firstElementChild;
+        if (!miniature) continue;
+        miniature.style.setProperty('--preview-font', getComputedStyle(deck).fontSize);
+        miniature.style.width = width + 'px';
+        miniature.style.height = height + 'px';
+        miniature.style.transform = 'scale(' + (slot.clientWidth / width) + ')';
+      }
+    }
+
+    function updateNotes(navigated = false) {
+      if (!notesWindow || notesWindow.closed) return;
+      const doc = notesWindow.document;
+      const slide = slideGroups[currentSlide][currentSubslide];
+      doc.querySelector('.notes-title').textContent = slide.getAttribute('aria-label');
+      const content = doc.querySelector('.notes-content');
+      content.innerHTML = slide.dataset.notes || '<p>No notes for this slide.</p>';
+      content.querySelectorAll('a').forEach(link => {
+        link.target = '_blank';
+        link.rel = 'noopener';
+      });
+      if (navigated) doc.querySelector('.notes-controls').hidden = false;
+
+      const previews = {
+        below: slideGroups[currentSlide][currentSubslide + 1],
+        next: slideGroups[currentSlide + 1]?.[0],
+      };
+      for (const [direction, source] of Object.entries(previews)) {
+        const slot = doc.querySelector('.notes-' + direction);
+        slot.hidden = !showPreview[direction];
+        slot.replaceChildren();
+        if (!source || slot.hidden) continue;
+        const miniature = doc.createElement('div');
+        miniature.className = 'deck markdown-body';
+        const copy = doc.importNode(source, true);
+        copy.removeAttribute('id');
+        copy.removeAttribute('data-notes');
+        copy.classList.add('is-active');
+        copy.querySelectorAll('script, .slide-subslide-cue').forEach(element => element.remove());
+        miniature.append(copy);
+        slot.append(miniature);
+      }
+      resizeNotesPreviews();
+    }
+
+    function initializeNotesWindow() {
+      const doc = notesWindow.document;
+      doc.title = 'Speaker notes';
+      doc.documentElement.lang = document.documentElement.lang;
+      doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+      const style = doc.createElement('style');
+      style.textContent = document.querySelector('head style').textContent + ${JSON.stringify(notesStyles())};
+      doc.head.append(style);
+      doc.body.innerHTML = '<header class="notes-header"><h2 class="notes-title"></h2>' +
+        '<div class="notes-controls" aria-label="Preview controls" hidden>' +
+        '<label><input type="checkbox" name="below"> Below</label>' +
+        '<label><input type="checkbox" name="next"> Next</label></div></header>' +
+        '<article class="notes-content"></article>' +
+        '<div class="notes-previews" inert><div class="notes-preview notes-below"></div>' +
+        '<div class="notes-preview notes-next"></div></div>';
+
+      const controls = doc.querySelector('.notes-controls');
+      controls.querySelectorAll('input').forEach(input => {
+        input.checked = showPreview[input.name];
+        input.addEventListener('change', () => {
+          showPreview[input.name] = input.checked;
+          updateNotes();
+        });
+      });
+      doc.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        controls.hidden = !controls.hidden;
+      });
+      notesWindow.addEventListener('resize', resizeNotesPreviews);
+      updateNotes();
+    }
+
+    async function openNotesOnInteraction(event) {
+      if (event.type === 'keydown' && !navigator.userActivation?.isActive) return;
+      document.removeEventListener('click', openNotesOnInteraction, true);
+      document.removeEventListener('keydown', openNotesOnInteraction, true);
+      try {
+        if (window.documentPictureInPicture) {
+          notesWindow = await window.documentPictureInPicture.requestWindow({ width: 850, height: 720 });
+        }
+      } catch {
+        // Use the popup fallback when picture-in-picture is unavailable.
+      }
+      notesWindow ||= window.open('', '_blank', 'popup,width=850,height=720');
+      if (notesWindow) initializeNotesWindow();
+    }
+
+    function startSpeakerNotes() {
+      notesWindow = window.open('', '_blank', 'popup,width=850,height=720');
+      if (notesWindow) {
+        initializeNotesWindow();
+      } else {
+        document.addEventListener('click', openNotesOnInteraction, true);
+        document.addEventListener('keydown', openNotesOnInteraction, true);
+      }
+    }
 
     function showSubslideCue() {
       deck.classList.remove('is-navigation-idle');
@@ -1142,12 +1374,15 @@ ${pickerButtons}
         slide.classList.toggle('is-active', active);
         slide.setAttribute('aria-hidden', String(!active));
       });
-      if (nextIndex !== currentSlide || nextSubslide !== currentSubslide) {
+      const navigated = nextIndex !== currentSlide || nextSubslide !== currentSubslide;
+      if (navigated) {
+        showSubslideCue();
         slideGroups[nextIndex][nextSubslide].querySelector('.slide-content').scrollTop = 0;
       }
       fitTextSlide(slideGroups[nextIndex][nextSubslide]);
       currentSlide = nextIndex;
       currentSubslide = nextSubslide;
+      updateNotes(navigated);
       currentLabel.textContent = String(currentSlide + 1);
       previousButton.disabled = currentSlide === 0;
       nextButton.disabled = currentSlide === slideGroups.length - 1;
@@ -1398,6 +1633,7 @@ ${pickerButtons}
         setPickerOpen(true);
         return;
       }
+      if (event.key === ' ' && event.target.closest('button')) return;
       if (editable || event.target.closest('.expand-block > summary') || picker.classList.contains('is-open') || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === 'z') {
         event.preventDefault();
@@ -1474,6 +1710,9 @@ ${pickerButtons}
     window.addEventListener('resize', fitTextSlides);
     if (window.ResizeObserver) new ResizeObserver(fitTextSlides).observe(deck);
     document.fonts.ready.then(fitTextSlides);
+    deck.addEventListener('load', event => {
+      if (event.target.tagName === 'IMG') fitTextSlides();
+    }, true);
     deck.addEventListener('toggle', (event) => fitTextSlide(event.target.closest('.slide')), true);
     document.addEventListener('pointermove', showSubslideCue, { passive: true });
     document.addEventListener('pointerdown', showSubslideCue, { passive: true });
@@ -1482,6 +1721,7 @@ ${pickerButtons}
     fitTextSlides();
     goToHashSlide();
     showSubslideCue();
+    ${speakerNotes ? 'startSpeakerNotes();' : ''}
   </script>
 </body>
 </html>
@@ -1534,10 +1774,11 @@ function buildDocument({ body, fallbackTitle, hasMermaid, headings, title }) {
 ${body}
     </main>
   </div>
+  ${copyScript()}
   ${mermaidScript}
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.11.1/highlight.min.js"></script>
   <script>
-    hljs.highlightAll();
+    if (window.hljs) hljs.highlightAll();
 
     const root = document.documentElement;
     const themeToggle = document.getElementById('theme-toggle');
@@ -2189,6 +2430,41 @@ pre.mermaid {
   background: var(--panel);
 }
 
+.code-block { position: relative; }
+.code-block pre { padding-right: 3rem; }
+.copy-code {
+  position: absolute;
+  z-index: 2;
+  top: 10px;
+  right: 10px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.diagram-container > .copy-code { right: 48px; }
+.copy-toast {
+  position: fixed;
+  z-index: 10002;
+  top: max(16px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--panel);
+  font: 600 16px/1.4 system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+.copy-toast:not(:empty) { padding: 10px 18px; }
+@media print { .copy-code, .copy-toast { display: none; } }
+
 .diagram-container pre.mermaid {
   margin-bottom: 0;
   border: 0;
@@ -2490,6 +2766,39 @@ body.image-zoom-open .markdown-body img:not(.image-zoomed) {
 `;
 }
 
+function notesStyles() {
+  return `
+html { height: auto; overflow: auto; }
+body { height: auto; overflow: visible; padding: clamp(16px, 3vw, 32px); font-size: 18px; }
+.notes-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.notes-title { margin: 0; padding: 0; font-size: 1.35em; }
+.notes-controls {
+  display: flex;
+  gap: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: .85em;
+}
+.notes-controls[hidden], .notes-preview[hidden] { display: none; }
+.notes-content { margin: 16px 0 24px; overflow-wrap: anywhere; }
+.notes-content img { max-width: 100%; }
+.notes-content pre { white-space: pre-wrap; }
+.notes-previews { display: flex; gap: 12px; }
+.notes-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--panel);
+}
+.notes-preview:empty { background: transparent; }
+.notes-preview .deck { position: absolute; transform-origin: top left; font-size: var(--preview-font); }
+.notes-preview button { visibility: hidden; }
+`;
+}
+
 function slideStyles() {
   return `
 
@@ -2612,7 +2921,7 @@ body {
   animation: subslide-cue-float 1.8s ease-in-out infinite;
 }
 
-.deck.is-navigation-idle .slide.is-active .slide-subslide-cue-child {
+.deck.is-navigation-idle .slide.is-active .slide-subslide-cue {
   opacity: 0;
 }
 
@@ -2665,11 +2974,38 @@ body {
   position: relative;
   overflow-anchor: none;
   font-size: clamp(24px, 2.2vw, 36px);
-  overflow: hidden;
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 
-.slide-text-only h1 { font-size: 2em; }
+.slide-text-only h1 { font-size: 1.45em; }
+.slide-text-only :is(h1, h2, h3, h4, h5, h6) img:not(.image-zoomed) {
+  max-height: 1em;
+  vertical-align: middle;
+}
+
+.slide-content > .slide-footer {
+  margin-top: auto;
+  padding-top: 1em;
+  font-size: max(14px, .5em);
+  color: #4b5563;
+  text-align: left;
+}
+
+html[data-theme="dark"] .slide-footer { color: #b0b0b0; }
+.slide-footer-center { text-align: center; }
+.slide-footer-right { text-align: right; }
+
+.slide-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .3em 1em;
+  align-items: center;
+}
+
+.slide .slide-columns ul { margin: 0; padding: 0; list-style-position: inside; }
+.slide .slide-columns li { margin: 0; }
+.slide .slide-columns img { max-height: 45vh; vertical-align: middle; }
 .slide-text-only h2 { font-size: 1.5em; }
 .slide-text-only h3 { font-size: 1.2em; }
 .slide-text-only :is(h4, h5, h6) { font-size: 1em; }

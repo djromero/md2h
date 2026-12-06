@@ -2,7 +2,8 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: md2h [input.md] [--option|-o <output.html>] [--embed-images|-e] [--slides] [--linked] [--chrome|--safari] [--howto <option>]\n' >&2
+  printf 'Usage: md2h [input.md] [--option|-o <output.html>] [--embed-images|-e] [--slides] [--speaker-notes] [--linked] [--chrome|--safari] [--howto <option>]\n' >&2
+  printf '%s\n' '  --speaker-notes   Render slides with a separate presenter notes window.' '  --howto slides    Show slide formatting examples.' >&2
 }
 
 slides_howto() {
@@ -34,12 +35,44 @@ Example:
     ## More detail
 
     This is a vertical subslide of **Key points**.
+
+Text and lists scale to fit the padded slide. Put a short footer on its own
+line as /footer/ or //footer/ for left, /footer// for right, or //footer//
+for center alignment. For two columns, start with an alignment row:
+
+    # Decision
+
+    |:---|---:|
+    | * First point | ![Diagram](diagram.png) |
+    | * Second point ||
+
+    /Source: planning workshop/
+
+The alignment markers are `:---` (left), `:---:` (center), and `---:` (right).
+The first cell in a column spans every row when all cells below it are
+completely empty (`||`). A space (`| |`) keeps a blank cell in that row.
+Add a header above the alignment row for a styled data table.
+
+Put private prompts in a notes fence on the corresponding slide or subslide:
+
+    ```notes
+    **Ask the team** which option they prefer.
+    ```
+
+Generate with `md2h talk.md --slides --speaker-notes` to open the presenter
+window automatically. If blocked at startup, the deck retries on interaction.
+Share only the slide window. Press Escape in the
+notes window to toggle the Below and Next preview controls. Omit the flag to distribute a deck without notes.
+
+Use an `html` fence to insert literal HTML. Use a `text` fence to display HTML
+as code. Code blocks and Mermaid diagrams have a Copy source button.
 EOF
 }
 
 output_file=""
 embed_images=false
 slides=false
+speaker_notes=false
 linked=false
 browser_flag=""
 
@@ -58,6 +91,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --slides)
+      slides=true
+      shift
+      ;;
+    --speaker-notes)
+      speaker_notes=true
       slides=true
       shift
       ;;
@@ -296,6 +334,9 @@ if [[ "$embed_images" = true ]]; then
 fi
 if [[ "$slides" = true ]]; then
   converter_args+=(--slides)
+fi
+if [[ "$speaker_notes" = true ]]; then
+  converter_args+=(--speaker-notes)
 fi
 if [[ "$linked" = true ]]; then
   converter_args+=(--linked)
