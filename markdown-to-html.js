@@ -227,6 +227,25 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
       continue;
     }
 
+    const details = extractDetailsBlock(lines, i);
+    if (details) {
+      flushParagraph();
+      closeList();
+
+      const summary = details.content.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i);
+      const title = renderInline(summary ? summary[1].trim().replace(/\n/g, ' ') : 'Details', imageBaseHref, imageCache, imageDir, embedImages, rewriteLink);
+      const body = summary ? details.content.slice(summary[0].length) : details.content;
+      const content = renderMarkdown(body, fallbackTitle, imageBaseHref, imageCache, imageDir, embedImages, false, rewriteLink);
+      hasMermaid ||= content.hasMermaid;
+      html.push(`<details class="expand-block">
+  <summary><span class="expand-chevron" aria-hidden="true"></span><span>${title}</span></summary>
+  <div class="expand-content">${content.body}</div>
+</details>`);
+      i = details.endIndex;
+      if (details.remainder.trim()) lines.splice(i + 1, 0, details.remainder);
+      continue;
+    }
+
     if (/^\s*$/.test(line)) {
       flushParagraph();
       closeList();
@@ -333,6 +352,38 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
       ? slideResult.title
       : firstH1 ? firstH1.text : titleize(fallbackTitle),
   };
+}
+
+function extractDetailsBlock(lines, startIndex) {
+  const opening = lines[startIndex].match(/^\s{0,3}<details\b[^>]*>/i);
+  if (!opening) return null;
+
+  const content = [];
+  let depth = 1;
+  let inFence = false;
+  for (let index = startIndex; index < lines.length; index += 1) {
+    const line = index === startIndex ? lines[index].slice(opening[0].length) : lines[index];
+    // Literal tags in code fences and inline code must not close the section.
+    if (/^\s*```[A-Za-z0-9_-]*\s*$/.test(line)) {
+      inFence = !inFence;
+    } else if (!inFence) {
+      const tags = /(`+)[\s\S]*?\1(?!`)|<\/?details\b[^>]*>/gi;
+      for (const tag of line.matchAll(tags)) {
+        if (tag[0].startsWith('`')) continue;
+        depth += /^<\//.test(tag[0]) ? -1 : 1;
+        if (depth === 0) {
+          content.push(line.slice(0, tag.index));
+          return {
+            content: content.join('\n'),
+            endIndex: index,
+            remainder: line.slice(tag.index + tag[0].length),
+          };
+        }
+      }
+    }
+    content.push(line);
+  }
+  return null;
 }
 
 function renderSlides(blocks) {
@@ -1901,10 +1952,24 @@ h6 {
 }
 
 .expand-block {
+  --expand-tint: var(--accent);
   margin: 18px 0;
-  border: 1px solid var(--accent);
+  border: 0;
   border-radius: 8px;
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--expand-tint) 8%, var(--panel));
+}
+
+.expand-block .expand-block {
+  --expand-tint: #5b8cce;
+  margin: 12px 0;
+}
+
+.expand-block .expand-block .expand-block {
+  --expand-tint: #9b7bc4;
+}
+
+.expand-block .expand-block .expand-block .expand-block {
+  --expand-tint: #bc9455;
 }
 
 .expand-block > summary {
@@ -1932,8 +1997,8 @@ h6 {
   width: 8px;
   height: 8px;
   flex: 0 0 auto;
-  border-right: 2px solid var(--accent);
-  border-bottom: 2px solid var(--accent);
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
   transform: rotate(-45deg);
   transition: transform 0.14s ease;
 }
@@ -2099,6 +2164,12 @@ pre code {
   border: 0;
   background: transparent;
   color: inherit;
+}
+
+/* Highlight.js otherwise adds a second padded, dark box inside each pre. */
+pre code.hljs {
+  padding: 0;
+  background: transparent;
 }
 
 pre.mermaid {
@@ -2335,7 +2406,7 @@ html[data-theme="dark"] .frontmatter-nested {
   background: var(--panel);
 }
 
-html[data-theme="dark"] code {
+html[data-theme="dark"] :not(pre) > code {
   border-color: transparent;
   background: #202b36;
 }

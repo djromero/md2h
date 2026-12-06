@@ -104,6 +104,19 @@ This is the content, with **formatting**.
 
 Click the title or focus it and press Enter or Space to expand or collapse the block. Expandable blocks also work in slide decks.
 
+GitHub-style `<details>` sections with `<summary>` titles work the same way:
+
+```markdown
+<details>
+<summary>More information</summary>
+
+This content supports **Markdown** and nested details sections.
+
+</details>
+```
+
+Sections start collapsed, including when the source has an `open` attribute. Click the summary or use Enter or Space to toggle them.
+
 ### Slide decks
 
 Use `--slides` to render a full-screen presentation. Each level-1 heading starts a main slide:
