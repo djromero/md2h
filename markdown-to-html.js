@@ -138,6 +138,18 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
   let openList = null;
   let hasMermaid = false;
 
+  const renderHeading = (level, markdown) => {
+    const anchor = markdown.match(/[\t ]+\{#([^\s{}]+)\}$/);
+    const title = anchor ? markdown.slice(0, anchor.index) : markdown;
+    const text = stripInlineMarkdown(title);
+    const id = anchor ? anchor[1] : uniqueSlug(slugify(text), slugCounts);
+    headings.push({ level, text, id });
+    return {
+      text,
+      headingHtml: `<h${level} id="${escapeAttr(id)}">${renderInline(title, imageBaseHref, imageCache, imageDir, embedImages, rewriteLink)}</h${level}>`,
+    };
+  };
+
   const flushParagraph = () => {
     if (paragraphLines.length === 0) return;
     const paragraphText = paragraphLines.join(' ').trim();
@@ -179,14 +191,8 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
         if (titleless) {
           html.push({ slideDelimiter: true, title: '', headingHtml: '' });
         } else {
-          const text = stripInlineMarkdown(markdownTitle);
-          const id = uniqueSlug(slugify(text), slugCounts);
-          headings.push({ level: 1, text, id });
-          html.push({
-            slideDelimiter: true,
-            title: text,
-            headingHtml: `<h1 id="${id}">${renderInline(markdownTitle, imageBaseHref, imageCache, imageDir, embedImages, rewriteLink)}</h1>`,
-          });
+          const { text, headingHtml } = renderHeading(1, markdownTitle);
+          html.push({ slideDelimiter: true, title: text, headingHtml });
         }
         continue;
       }
@@ -257,11 +263,7 @@ function renderMarkdown(source, fallbackTitle, imageBaseHref, imageCache, imageD
       flushParagraph();
       closeList();
 
-      const level = heading[1].length;
-      const text = stripInlineMarkdown(heading[2]);
-      const id = uniqueSlug(slugify(text), slugCounts);
-      headings.push({ level, text, id });
-      html.push(`<h${level} id="${id}">${renderInline(heading[2], imageBaseHref, imageCache, imageDir, embedImages, rewriteLink)}</h${level}>`);
+      html.push(renderHeading(heading[1].length, heading[2]).headingHtml);
       continue;
     }
 
@@ -1490,7 +1492,7 @@ function buildDocument({ body, fallbackTitle, hasMermaid, headings, title }) {
   const tocLinks = headings
     .filter((heading) => heading.level >= 2 && heading.level <= 3)
     .map((heading) => {
-      return `<a class="toc-level-${heading.level}" href="#${heading.id}">${escapeHtml(heading.text)}</a>`;
+      return `<a class="toc-level-${heading.level}" href="#${encodeURIComponent(heading.id)}">${escapeHtml(heading.text)}</a>`;
     })
     .join('\n');
 

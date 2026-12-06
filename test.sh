@@ -33,7 +33,7 @@ EOF
 cat >"$source_dir/more/C.md" <<'EOF'
 # C
 
-## Details
+## More **details** {#details}
 
 [B](../B)
 EOF
@@ -103,19 +103,24 @@ assert_contains "$output_dir/A.html" 'href="https://example.com/page.md"'
 assert_contains "$output_dir/A.html" 'href="../outside.md"'
 assert_contains "$output_dir/B.html" 'href="A.html"'
 assert_contains "$output_dir/more/C.html" 'href="../B.html"'
+assert_contains "$output_dir/more/C.html" '<h2 id="details">More <strong>details</strong></h2>'
+assert_contains "$output_dir/more/C.html" 'href="#details">More details</a>'
+assert_not_contains "$output_dir/more/C.html" '{#details}'
 
 cat >"$source_dir/slides.md" <<'EOF'
 #
 
 My **titleless** deck
 
-# Second slide title
+# Second slide title {#slide-topic}
 
 Details
 EOF
 
 node "$script_dir/markdown-to-html.js" "$source_dir/slides.md" "$output_dir/slides.html" --slides >/dev/null
 assert_contains "$output_dir/slides.html" '<title>My titleless deck</title>'
+assert_contains "$output_dir/slides.html" '<h1 id="slide-topic">Second slide title</h1>'
+assert_not_contains "$output_dir/slides.html" '{#slide-topic}'
 
 cat >"$source_dir/titleless-subslides.md" <<'EOF'
 #
